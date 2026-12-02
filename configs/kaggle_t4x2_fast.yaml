@@ -1,0 +1,44 @@
+# ============================================================================================
+# Kaggle "GPU T4 x2" — budget profile.
+# Drop this next to configs/base.yaml as configs/kaggle_t4x2_fast.yaml and launch with
+#   torchrun --nproc_per_node=2 train.py --config configs/kaggle_t4x2_fast.yaml
+#
+# Three levers vs base.yaml, in order of how much time they buy:
+#   1. image_encoder.image_size 512 -> 384   (~2.0x faster; pos-embed is interpolated)
+#   2. image_encoder.lora.blocks all -> 12   (~1.5x faster; blocks 0-11 run under no_grad)
+#   3. early stopping on val-seen mAP        (stops when stage 2 stops improving)
+# Together: a stage-2 epoch drops from ~3.5 h to ~1.2 h (MEASURE IT: train.benchmark_steps=20).
+#
+# Keep the H5 at 512 px (preprocess.image_size stays null) so you can switch back to 512
+# without re-running preprocessing — EvalTransform/TrainAugment resize on the fly.
+# ============================================================================================
+_base_: base.yaml
+
+train:
+  batch_size: 24            # raise to 32/48 if benchmark shows peak_mem well under 14 GB
+  grad_accum: 2             # effective batch = 24 x 2 GPUs x 2 = 96
+  precision: fp16           # T4 = compute capability 7.5, no bf16
+  num_workers: 2
+  max_runtime_hours: 10.5
+  stage2: {epochs: 12}      # upper bound only; early stopping decides the real length
+  early_stop:
+    enabled: true
+    metric: val_seen_map
+    patience: 3
+    min_delta: 0.0005
+    min_epochs: 6
+
+eval:
+  batch_size: 24
+  num_workers: 2
+  extra_lora_scales: []     # each extra scale = one more full val pass per epoch
+
+image_encoder:
+  image_size: 384           # <-- the big lever. 512 -> 384 = 576 patches instead of 1024
+  lora:
+    blocks: 12              # LoRA on the top 12 of 24 blocks only
+
+model:
+  fusion:
+    prompt_chunk: 16
+    prompt_chunk_eval: 45

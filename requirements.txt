@@ -1,0 +1,13 @@
+torch
+torchvision
+transformers
+numpy
+pandas
+pyarrow
+h5py
+scikit-learn
+pyyaml
+pillow
+# optional
+ftfy        # CheXzero baseline only
+regex       # CheXzero baseline only

@@ -1,0 +1,181 @@
+# =============================================================================================
+# Zero-shot CXR (v1: label-template prompts) — base configuration
+# All paths below are the Kaggle input paths you provided.
+# =============================================================================================
+experiment:
+  name: zs_v1
+  seed: 0
+  output_root: /kaggle/working/zsxr_runs
+
+paths:
+  labels_csv: /kaggle/input/datasets/reja011/files-01/labels.csv
+  train_labeled_csv: /kaggle/input/datasets/reja011/files-01/train_labeled.csv
+  # Image roots, searched in this order. nested = files/pXX/pXXXXXXXX/sXXXXXXXX/<dicom>.jpg ; flat = <dicom>.jpg
+  image_roots:
+    - {path: /kaggle/input/datasets/simhadrisadaram/mimic-cxr-dataset/official_data_iccv_final/files, layout: nested}
+    - {path: /kaggle/input/datasets/reja011/missing-images-01/split_part_1, layout: flat}
+    - {path: /kaggle/input/datasets/reja011/missing-images-2/split_part_2, layout: flat}
+    - {path: /kaggle/input/datasets/reja011/missing-images-3/split_part_3, layout: flat}
+    - {path: /kaggle/input/datasets/reja011/missing-images-4/split_part_4, layout: flat}
+    - {path: /kaggle/input/datasets/reja011/missing-images-5/split_part_5, layout: flat}
+  chexfound_config: /kaggle/input/datasets/reja011/chexfound/config.yaml
+  chexfound_ckpt: /kaggle/input/datasets/reja011/chexfound/teacher_checkpoint.pth
+  # Reserved for v1.5 (filtered free-text alignment). NOT used by v1.
+  reports_root: /kaggle/input/datasets/reja011/files-01/mimic-cxr-reports/mimic-cxr-reports/files
+  work_dir: /kaggle/working/zsxr_work
+  # Leave null to derive from work_dir. Point these at /kaggle/input/... when you re-use
+  # outputs of an earlier session that you saved as a Kaggle dataset.
+  splits_dir: null
+  h5_dir: null
+  text_cache: null
+  image_index_csv: null
+  test_lock_dir: null          # null -> {output_root}/_test_locks
+
+data:
+  views: frontal               # frontal = PA/AP only (spec 1.3) | all = every view (frontal + lateral + other)
+  frontal_viewpos_regex: "^(PA|AP)"
+  frontal_codemeaning: [postero-anterior, antero-posterior]
+  rare_threshold: 1000         # CXR-CML definition: < 1000 train positives = rare
+  expected_frontal: {train: 166500, val: 25387, test: 51453}   # rule-1 approx (spec 1.3)
+  expected_tolerance: 0.05
+  strict_crosscheck: true      # train_labeled.csv must agree with labels.csv (seen columns)
+  exists_check_threads: 32
+
+preprocess:
+  image_size: null             # null -> CheXFound crops.global_crops_size (512)
+  storage: jpeg                # jpeg (≈40 KB/img, fits Kaggle disk) | raw (uint8 array, ≈256 KB/img)
+  jpeg_quality: 95
+  num_workers: 4
+  chunk: 256
+
+augment:                       # training only (spec 1.6). No horizontal flip.
+  rrc_scale: [0.85, 1.0]
+  rrc_ratio: [0.95, 1.05]
+  rotation_deg: 10
+  brightness: 0.1
+  contrast: 0.1
+
+image_encoder:
+  minmax_rescale: true         # CheXFound downstream eval: per-image min-max, then ImageNet mean/std
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  drop_path_rate: 0.0
+  grad_checkpointing: true
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    targets: [qkv, proj, w12, w3]   # CheXFound = SwiGLU FFN (w12/w3), i.e. spec's fc1/fc2
+    blocks: all                     # all | integer k = only the last k blocks (Kaggle speed lever)
+  train_final_norm: true
+  lora_in_stage1: false        # v1.5 warm start: keep the init checkpoint's LoRA active (frozen) in stage 1
+
+text:
+  model_name: microsoft/BiomedVLP-CXR-BERT-general   # or a local folder whose name contains CXR-BERT-general
+  max_length: 32
+  n_layers: 4
+  hilum_text: hilar enlargement   # ablation 6: "hilum"
+  finetune_last_n: 0              # ablation 2: 2 -> BERT runs online, last 2 layers trainable (lr 1e-5)
+  finetune_lr: 1.0e-5
+
+model:
+  dim: 512
+  img_proj_hidden: 1024
+  img_proj_dropout: 0.1
+  attnpool_heads: 8
+  fusion:
+    layers: 3
+    heads: 8
+    ffn: 2048
+    dropout: 0.1
+    prompt_chunk: 20
+    grad_checkpointing: true
+  score_hidden: 256
+  text_token_dropout: 0.1
+  text_noise_std: 0.02
+  temperature_init: 0.07       # tau = exp(logit_scale), init 1/0.07
+  logit_scale_max: 100.0
+  lambda_init: 1.0
+  bias_init: 0.0
+  use_global: true             # ablation 1
+  use_fusion: true             # ablation 1
+  scoring: diff                # diff (pos - neg) | pos_only (ablation 8)
+
+loss:
+  type: asl                    # asl | bce (ablation 4)
+  gamma_pos: 0.0
+  gamma_neg: 4.0
+  clip: 0.05
+  pos_weight: {enabled: true, min: 0.5, max: 10.0}
+  deep_supervision: 0.5
+  distill_beta: 0.0
+
+train:
+  batch_size: 64               # per GPU
+  grad_accum: 1
+  num_workers: 4
+  precision: auto              # auto -> bf16 on A100/H100, fp16+GradScaler on T4/P100
+  weight_decay: 0.05
+  betas: [0.9, 0.98]
+  min_lr_ratio: 0.0
+  grad_clip: 1.0
+  stage1: {epochs: 3, lr: 1.0e-4, warmup_frac_epoch: 0.1}
+  stage2: {epochs: 12, lr_lora: 5.0e-5, lr_head: 5.0e-5, lr_scalar: 1.0e-4, warmup_steps: 500}
+  ema: {decay: 0.9995, warmup: true}
+  templates_train: [0, 1, 2, 3, 4, 5]   # robustness test: [0, 1, 2, 3]
+  save_every_steps: 1000
+  max_runtime_hours: 11.0      # stop cleanly before the Kaggle 12 h limit (leaves room for an epoch-end val pass)
+  resume_from: auto            # auto | null | path/to/last.pt (e.g. from /kaggle/input)
+  init_from: null              # v1.5: warm start from another run's *_ema.pt (only the report scalars are new)
+  max_nonfinite: 200           # fp16 overflow: skip that micro-batch; abort only if it keeps happening
+  early_stop:                  # stage 2 only (stage 1 is a fixed warm-up)
+    enabled: true
+    metric: val_seen_map       # val_seen_map (R3, always legal) | proxy_H (proxy runs only)
+    patience: 3                # stage-2 val passes without a new best
+    min_delta: 0.0005          # mAP improvement that counts as "better"
+    min_epochs: 6              # global epoch (stage1+stage2) before early stop may fire
+  subsample_frac: null         # e.g. 0.25 for quick proxy runs (by patient)
+  log_every: 50
+  delete_last_on_complete: false
+  keep_epoch_ckpts: all        # all (needed for selection.select_epoch) | best (only best_ema.pt; ~100 MB each saved)
+  benchmark_steps: 0           # >0: time N steps, print projected epoch time, exit
+
+report:                        # v1.5: report-sentence alignment (clean, unseen-free TRAIN report sentences)
+  enabled: false
+  captions_path: null          # caption pipeline output: zsxr_captions/s5_clean/study_sentences.parquet
+  max_length: 48               # tokens per sentence (longer ones are truncated)
+  w_global: 0.5                # weight of the global-branch SigLIP loss
+  w_fusion: 0.5                # weight of the fusion-branch (image-sentence matching) SigLIP loss
+  scale_init_global: 10.0
+  scale_init_fusion: 1.0
+  bias_init: -2.5
+  max_r1_drop_frac: 0.01       # >1% of sentences with unseen terms = wrong caption file -> stop
+
+eval:
+  batch_size: 32
+  num_workers: 4
+  val_max_samples: null        # model-selection subset of val (by patient) if val pass is too slow
+  lora_scale: 1.0
+  extra_lora_scales: []        # proxy runs: [0.5, 0.75] -> WiSE-FT scales scored every stage-2 epoch
+  branch: both                 # both | global | fusion
+  templates: [0, 1, 2, 3, 4, 5]
+
+selection:
+  select_epoch: null           # null -> best val-seen mAP (R3); int -> fixed epoch (from proxy)
+
+proxy:
+  enabled: false
+  fold: null
+
+bootstrap:
+  n: 1000
+  seed: 0
+  ci: 0.95
+
+sanity:
+  random_eval: true            # sanity 9 before training
+  random_eval_samples: 3000
+  overfit_n: 0                 # sanity 8: e.g. 512
+  overfit_steps: 1000
+  overfit_stage: 2
+  overfit_lr: 1.0e-3

@@ -1,0 +1,6 @@
+_base_: base.yaml
+experiment:
+  name: zs_v1_proxyP1
+proxy:
+  enabled: true
+  fold: P1

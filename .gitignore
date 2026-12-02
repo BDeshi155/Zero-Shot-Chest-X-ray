@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pt
+*.pth
+*.h5
+*.parquet
+*.ckpt
+*.npy
+.ipynb_checkpoints/
+.env
+zsxr_runs/
+zsxr_work/

@@ -1,0 +1,14 @@
+# Overrides for a Kaggle "GPU T4 x2" session (16 GB each, no bf16).
+# Launch:  torchrun --nproc_per_node=2 train.py --config configs/kaggle_t4x2.yaml
+# Effective batch = 16 per GPU x 2 GPUs x grad_accum 2 = 64.
+_base_: base.yaml
+train:
+  batch_size: 16
+  grad_accum: 2
+  precision: fp16
+  num_workers: 2
+eval:
+  batch_size: 16
+  num_workers: 2
+preprocess:
+  num_workers: 4
